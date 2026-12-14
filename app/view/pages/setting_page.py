@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from datetime import date
 import sys
 
 from PySide6.QtCore import Qt, QTimer, QUrl
@@ -23,6 +24,7 @@ from app.config.constants import (
     FEEDBACK_URL, FIREFOX_ADDONS_URL, VERSION, YEAR,
 )
 from app.view.components.category_settings import CategoryRulesCard
+from app.view.components.naming_settings import DomainTagCard, NamingRulesCard, VariableStyleCard
 from app.view.components.setting_card_group import (
     CollapsibleSettingCardGroup, SettingGroupNav, groupsIn, restoreGroupOrder,
 )
@@ -140,6 +142,7 @@ class SettingPage(QWidget):
     def buildSteps(self) -> list[Callable[[], None]]:
         steps: list[Callable[[], None]] = [
             self._initGeneralGroup,
+            self._initNamingGroup,
             self._initNetworkGroup,
             self._initBrowserGroup,
             self._initAria2Group,
@@ -212,6 +215,26 @@ class SettingPage(QWidget):
                               cfg.shouldRemoveMissingTasks),
         ])
         self.addSettingGroup(self.generalGroup)
+
+    def _initNamingGroup(self) -> None:
+        self.namingGroup = CollapsibleSettingCardGroup(self.tr("文件命名"), "naming", self.container)
+        self.namingCards = [
+            DomainTagCard(),
+            VariableStyleCard(cfg.nameStyle, FluentIcon.FONT, self.tr("{name} 的写法"),
+                              "Never Gonna Give You Up", hasSeparator=False),
+            VariableStyleCard(cfg.dateStyle, FluentIcon.CALENDAR, self.tr("{date} 的写法"),
+                              date.today().isoformat()),
+            NamingRulesCard(),
+        ]
+        for card in self.namingCards:
+            card.setEnabled(cfg.isNamingEnabled.value)
+        self.namingGroup.addSettingCards([
+            SwitchSettingCard(FluentIcon.EDIT, self.tr("按命名规则为新任务命名"),
+                              self.tr("按来源网站和页面内容拟定文件名，关闭时文件名与以往相同"),
+                              cfg.isNamingEnabled),
+            *self.namingCards,
+        ])
+        self.addSettingGroup(self.namingGroup)
 
     def _initNetworkGroup(self) -> None:
         self.networkGroup = CollapsibleSettingCardGroup(self.tr("网络设置"), "network", self.container)
@@ -520,6 +543,8 @@ class SettingPage(QWidget):
         if sys.platform == "darwin":
             cfg.shouldShowDockIcon.valueChanged.connect(self.showDockSpeedCard.setEnabled)
         cfg.noticeStyle.valueChanged.connect(self._onNoticeStyleChanged)
+        for card in self.namingCards:
+            cfg.isNamingEnabled.valueChanged.connect(card.setEnabled)
         if canShowPopup():
             cfg.isClipboardListenerEnabled.valueChanged.connect(self.clipboardAskCard.setEnabled)
 

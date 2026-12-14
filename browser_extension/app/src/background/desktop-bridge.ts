@@ -4,6 +4,7 @@ import {
   RECONNECT_ALARM, SERVER_URL_KEY, SHOULD_AUTO_SELECT_PORT_KEY,
 } from "./constants";
 import {loadLocalState, loadSessionState, saveLocalState, saveSessionState} from "./chrome-helpers";
+import {type NamingRule, toNamingRules} from "./page-variables";
 
 export type CreateTaskRequest = {
   type: "create_task";
@@ -74,6 +75,8 @@ const FAST_RETRY_DELAYS_MS = [1_500, 3_000, 6_000];
 const WAKE_COOLDOWN_MS = 3_000;
 const PENDING_TASKS_KEY = "pendingTasks";
 const AUTO_PAIR_ATTEMPTED_KEY = "hasAttemptedAutoPair";
+// Kept across browser restarts so downloads queued before the desktop starts still read Page Variables.
+const NAMING_RULES_KEY = "namingRules";
 
 function parseJson(raw: unknown): Record<string, unknown> | null {
   try {
@@ -183,6 +186,7 @@ export function createDesktopBridge(options: DesktopBridgeOptions = {}) {
   let lastWakeAt = -WAKE_COOLDOWN_MS;
 
   let taskQueue: CreateTaskRequest[] = [];
+  let namingRules: NamingRule[] = [];
   const openWhenDoneIds = new Set<string>();
   const pendingDraftedTaskIds = new Set<string>();
 
@@ -352,6 +356,11 @@ export function createDesktopBridge(options: DesktopBridgeOptions = {}) {
   function onSessionMessage(session: ConnectedSession, msg: Record<string, unknown>): void {
     if (msg.type === "reload") {
       chrome.runtime.reload();
+      return;
+    }
+    if (msg.type === "naming_rules") {
+      namingRules = toNamingRules(msg.rules);
+      void saveLocalState({ [NAMING_RULES_KEY]: namingRules });
       return;
     }
     if (msg.type === "task_snapshot" && Array.isArray(msg.tasks)) {
@@ -754,6 +763,7 @@ export function createDesktopBridge(options: DesktopBridgeOptions = {}) {
         [PAIR_TOKEN_KEY]: "",
         [SERVER_URL_KEY]: DEFAULT_SERVER_URL,
         [SHOULD_AUTO_SELECT_PORT_KEY]: true,
+        [NAMING_RULES_KEY]: [],
       }),
       loadSessionState<{ [PENDING_TASKS_KEY]: unknown }>({ [PENDING_TASKS_KEY]: [] }),
       chrome.storage.session?.get({ [AUTO_PAIR_ATTEMPTED_KEY]: false }) ?? { [AUTO_PAIR_ATTEMPTED_KEY]: false },
@@ -767,6 +777,7 @@ export function createDesktopBridge(options: DesktopBridgeOptions = {}) {
     pairToken = String(localState[PAIR_TOKEN_KEY] ?? "").trim();
     serverUrl = String(localState[SERVER_URL_KEY] ?? DEFAULT_SERVER_URL).trim() || DEFAULT_SERVER_URL;
     shouldAutoSelectPort = Boolean(localState[SHOULD_AUTO_SELECT_PORT_KEY] ?? true);
+    namingRules = toNamingRules(localState[NAMING_RULES_KEY]);
 
     connectionMessage = chrome.i18n.getMessage(pairToken ? "disconnected" : "pendingPairing");
     emitState();
@@ -778,6 +789,7 @@ export function createDesktopBridge(options: DesktopBridgeOptions = {}) {
   return {
     buildSnapshot,
     load,
+    namingRules: () => namingRules,
     onAlarm,
     open,
     refresh,

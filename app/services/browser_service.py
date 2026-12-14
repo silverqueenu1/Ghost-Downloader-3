@@ -5,6 +5,7 @@ import json
 import struct
 import zipfile
 from dataclasses import dataclass, replace
+from datetime import date
 from enum import StrEnum
 from io import BytesIO
 from pathlib import Path
@@ -13,8 +14,9 @@ from typing import Any, TYPE_CHECKING
 
 from loguru import logger
 
-from app.config.cfg import cfg, currentOutputFolder
+from app.config.cfg import cfg, currentNamingSettings, currentOutputFolder
 from app.config.constants import LATEST_EXTENSION_VERSION, VERSION
+from app.naming import NamingSettings, SourcePage, buildName, toSourcePage
 from app.platform.filesystem import isExisting
 from app.services.websocket_stream import WebSocketStream, readHead
 from app.signal import Signal
@@ -59,6 +61,7 @@ class MessageType(StrEnum):
     TASK_ACTION = "task_action"
     TASK_ACTION_RESULT = "task_action_result"
     RELOAD = "reload"
+    NAMING_RULES = "naming_rules"
 
 
 class ErrorCode(StrEnum):
@@ -91,6 +94,7 @@ class CreateTaskStatus(StrEnum):
 
 PROTOCOL_VERSION = 2
 CANDIDATE_PORTS = (14370, 24370, 34370, 44370, 38370)
+MAX_PAGE_VARIABLE_LENGTH = 100
 
 
 def toStr(data: dict, key: str, default: str = "") -> str:
@@ -150,6 +154,27 @@ def toTaskOptions(source: TaskSource, payload: dict) -> TaskOptions:
             raise ValueError(f"unsupported task source: {source}")
 
 
+def toPageVariables(payload: dict) -> dict[str, str]:
+    raw = payload.get("pageVariables")
+    if not isinstance(raw, dict):
+        return {}
+    # 值取自网页，写进 Name 之前合并空白并限长
+    return {
+        name: " ".join(value.split())[:MAX_PAGE_VARIABLE_LENGTH]
+        for name, value in raw.items() if isinstance(name, str) and isinstance(value, str)
+    }
+
+
+def toNamingRules(settings: NamingSettings) -> list[dict]:
+    # 扩展只需要域名和 XPath 来读取 Page Variable，Template 和 Style 留在应用
+    if not settings.isEnabled:
+        return []
+    return [
+        {"hosts": list(rule.hosts), "variables": [{"name": v.name, "xpath": v.xpath} for v in rule.variables]}
+        for rule in settings.rules if rule.isEnabled
+    ]
+
+
 def toTaskSummary(task: Task) -> dict:
     progress, speed, receivedBytes = task.currentSnapshot()
     outputPath = Path(task.outputPath)
@@ -203,6 +228,8 @@ class BrowserService:
                        taskService.seedingStarted, taskService.seedingStopped,
                        taskService.queueChanged, taskService.fileDisappeared, speedChanged):
             signal.connect(self._onTasksChanged)
+        cfg.isNamingEnabled.valueChanged.connect(self._onNamingRulesChanged)
+        cfg.namingRules.valueChanged.connect(self._onNamingRulesChanged)
 
     async def install(self) -> Path:
         def unpack() -> Path:
@@ -354,6 +381,14 @@ class BrowserService:
             session.lastSnapshot = snapshot
             self._coroutineRunner.submit(session.stream.send(snapshot))
 
+    def _onNamingRulesChanged(self, *_args) -> None:
+        for session in self._sessions.values():
+            if session.isAuthenticated:
+                self._sendNamingRules(session)
+
+    def _sendNamingRules(self, session: BrowserClientSession) -> None:
+        self._send(session, {"type": MessageType.NAMING_RULES, "rules": toNamingRules(currentNamingSettings())})
+
     def _onMessageReceived(self, stream: WebSocketStream, message: bytes) -> None:
         session = self._sessions.get(stream)
         if session is None:
@@ -443,6 +478,7 @@ class BrowserService:
                 "taskActions": [a.value for a in TaskAction],
             },
         })
+        self._sendNamingRules(session)
 
         if (session.installType == "development"
                 and isNewer(session.extensionVersion, LATEST_EXTENSION_VERSION)
@@ -490,17 +526,20 @@ class BrowserService:
             return
 
         decryptionKeys = payload.get("decryptionKeys") or []
+        # 合并任务的 Referer 在视频资源的请求头里
+        headers = options.video.headers if isinstance(options, MergeTaskOptions) and options.video else options.headers
+        page = toSourcePage(options.url, headers, toStr(payload, "pageUrl"), toPageVariables(payload))
 
         self._coroutineRunner.submit(
             self._parse(options),
             done=self._onTaskParsed,
             failed=self._onTaskParseFailed,
             session=session, requestId=requestId, title=title, draft=draft,
-            decryptionKeys=decryptionKeys,
+            decryptionKeys=decryptionKeys, page=page,
         )
 
     def _onTaskParsed(self, task: Task, session: BrowserClientSession, requestId: str,
-                      title: str, draft: bool | None = None,
+                      title: str, page: SourcePage, draft: bool | None = None,
                       decryptionKeys: list | None = None) -> None:
         if decryptionKeys:
             task.setOptions({"decryptionKeys": decryptionKeys})
@@ -511,6 +550,10 @@ class BrowserService:
                 task.setName(title + existingSuffix)
             else:
                 task.setName(title)
+
+        name = buildName(task.name, task.isOutputFolder, page, currentNamingSettings(), date.today())
+        if name != task.name:
+            task.setName(name)
 
         shouldDraft = draft if draft is not None else cfg.shouldDraftTakenDownload.value
         if shouldDraft:

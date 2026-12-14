@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from difflib import SequenceMatcher
 from collections.abc import Callable
 from typing import Any, TYPE_CHECKING
@@ -8,8 +9,9 @@ from typing import Any, TYPE_CHECKING
 from app.signal import Signal
 from loguru import logger
 
-from app.config.cfg import saveLastOutputFolder
+from app.config.cfg import currentNamingSettings, saveLastOutputFolder
 from app.models.task import TaskError, TaskOptions, toTaskError
+from app.naming import SourcePage, buildName, toSourcePage
 
 if TYPE_CHECKING:
     from app.models.task import Task
@@ -137,13 +139,13 @@ class TaskDraft:
     def _submit(self, item: DraftItem) -> None:
         item.error = None
         try:
+            options = TaskOptions.fromOptions({**self._baseOptions, "url": item.url})
             item.parseId = self._coroutineRunner.submit(
-                self._featureService.parse(
-                    TaskOptions.fromOptions({**self._baseOptions, "url": item.url})
-                ),
+                self._featureService.parse(options),
                 done=self._onParsed,
                 failed=self._onParseFailed,
                 item=item,
+                page=toSourcePage(options.url, options.headers),
             )
         except Exception as e:
             logger.opt(exception=e).error("提交解析请求失败 {}", item.url)
@@ -227,7 +229,11 @@ class TaskDraft:
         saveLastOutputFolder(folder)
         return None
 
-    def _onParsed(self, task: Task, item: DraftItem) -> None:
+    def _onParsed(self, task: Task, item: DraftItem, page: SourcePage) -> None:
+        name = buildName(task.name, task.isOutputFolder, page, currentNamingSettings(), date.today())
+        if name != task.name:
+            task.setName(name)
+
         if item.confirmedOptions is not None:
             options = item.confirmedOptions
             item.confirmedOptions = None
@@ -245,7 +251,7 @@ class TaskDraft:
         self.parsingBusyChanged.emit(self._isParsing())
         self.itemsChanged.emit()
 
-    def _onParseFailed(self, error, item: DraftItem) -> None:
+    def _onParseFailed(self, error, item: DraftItem, **_) -> None:
         if item.confirmedOptions is not None:
             item.confirmedOptions = None
             item.parseId = ""

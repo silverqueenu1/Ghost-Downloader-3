@@ -29,6 +29,7 @@ import {
 import {onResponseStartedExtraInfoSpec, onSendHeadersExtraInfoSpec} from "./shared/browser";
 import {toFileExtension, toHost} from "./shared/url";
 import {loadBaseIcons, updateIconForTasks} from "./background/icon-progress";
+import {readPageVariables} from "./background/page-variables";
 
 const CAPTURED_REQUEST_TYPES: NonNullable<chrome.webRequest.RequestFilter["types"]> = [
   "main_frame", "sub_frame", "xmlhttprequest", "media", "object", "image", "other",
@@ -173,6 +174,7 @@ const desktopBridge = createDesktopBridge({
 });
 const resourceBridge = createResourceBridge({
   sendDesktopRequest: desktopBridge.request,
+  namingRules: desktopBridge.namingRules,
   onChanged: scheduleResourcesSend,
   onThumbnailAdded: (id, dataUrl) => {
     sendToPorts({ type: "thumbnail", id, dataUrl }, "resources");
@@ -300,11 +302,12 @@ if (chrome.contextMenus) {
     });
   });
 
-  chrome.contextMenus.onClicked.addListener((info) => {
+  chrome.contextMenus.onClicked.addListener((info, tab) => {
     void (async () => {
       await ready;
       const url = info.linkUrl || info.srcUrl;
       if (!url) { return; }
+      const pageUrl = info.pageUrl ?? "";
       await desktopBridge.request({
         type: "create_task",
         source: "download",
@@ -312,7 +315,9 @@ if (chrome.contextMenus) {
         title: "",
         payload: {
           url,
-          headers: resourceBridge.headersByUrl(url, info.pageUrl ?? ""),
+          pageUrl,
+          pageVariables: await readPageVariables(tab?.id ?? null, pageUrl, desktopBridge.namingRules()),
+          headers: resourceBridge.headersByUrl(url, pageUrl),
           filename: "",
           size: 0,
           supportsRange: false,
@@ -670,6 +675,9 @@ async function runPopupCommand(command: PopupCommand): Promise<CommandResult> {
         return { ok: false, message: error instanceof Error ? error.message : chrome.i18n.getMessage("errorMediaActionFailed") };
       }
     case "popup_send_images": {
+      const pageVariables = await readPageVariables(
+        await resourceBridge.currentTabId(), command.pageUrl, desktopBridge.namingRules(),
+      );
       for (const image of command.images) {
         const filename = toImageFilename(image.src);
         await desktopBridge.request({
@@ -678,6 +686,8 @@ async function runPopupCommand(command: PopupCommand): Promise<CommandResult> {
           title: filename || image.alt.trim(),
           payload: {
             url: image.src,
+            pageUrl: command.pageUrl,
+            pageVariables,
             headers: resourceBridge.headersByUrl(image.src, command.pageUrl),
             filename,
             size: 0,

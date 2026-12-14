@@ -8,5 +8,5 @@
 
 ## Relationships
 
-- **Browser Extension → Ghost Downloader**：共享 Resource 与 Task Options 的定义
+- **Browser Extension → Ghost Downloader**：共享 Resource、Task Options 与 Page Variable 的定义
 - **Compose → Ghost Downloader**：继承全部领域语言，只补充 Android 专有的术语

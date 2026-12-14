@@ -210,6 +210,79 @@ async def test_add_task(browser, downloadFolder):
     assert (task.name, task.outputFolder) == ("Clip.mp4", downloadFolder / "out")
 
 
+CHANNEL_XPATH = "//ytd-video-owner-renderer//*[@id='channel-name']//a/text()"
+YOUTUBE_RULE = {
+    "label": "YouTube", "hosts": ["*.youtube.com", "youtube.in"], "template": "{username} {name} {domain}",
+    "variables": [{"name": "username", "xpath": CHANNEL_XPATH,
+                   "style": {"case": "kebab", "prefix": "#", "suffix": "", "separator": " "}}],
+}
+
+
+def addedNames(browser) -> list[str]:
+    return [task.name for task in browser.engine.taskService.tasks]
+
+
+async def test_add_task_while_naming_disabled_keeps_title(browser):
+    await createTask(browser, source="download", title="Clip",
+                     payload={"url": "http://test/v.mp4", "pageUrl": "https://www.youtube.com/watch?v=x"})
+
+    assert addedNames(browser) == ["Clip.mp4"]
+
+
+async def test_add_task_with_naming_enabled_tags_page_domain(browser):
+    cfg.set(cfg.isNamingEnabled, True)
+
+    await createTask(browser, source="download", title="Clip",
+                     payload={"url": "http://test/v.mp4", "pageUrl": "https://www.youtube.com/watch?v=x"})
+
+    assert addedNames(browser) == ["Clip #youtube.mp4"]
+
+
+async def test_add_task_without_page_url_tags_referer_domain(browser):
+    cfg.set(cfg.isNamingEnabled, True)
+
+    await createTask(browser, source="download", title="Clip", payload={
+        "url": "http://test/v.mp4", "headers": {"referer": "https://youtube.in/watch?v=x"}})
+
+    assert addedNames(browser) == ["Clip #youtube.in.mp4"]
+
+
+async def test_add_task_with_page_variable_writes_channel(browser):
+    cfg.set(cfg.isNamingEnabled, True)
+    cfg.set(cfg.namingRules, [YOUTUBE_RULE])
+
+    await createTask(browser, source="download", title="Clip", payload={
+        "url": "http://test/v.mp4", "pageUrl": "https://www.youtube.com/watch?v=x",
+        "pageVariables": {"username": "Rick Astley"}})
+
+    assert addedNames(browser) == ["#rick-astley Clip #youtube.mp4"]
+
+
+async def test_add_task_replaces_illegal_characters_in_page_value(browser):
+    cfg.set(cfg.isNamingEnabled, True)
+    cfg.set(cfg.namingRules, [{**YOUTUBE_RULE, "variables": [{"name": "username", "xpath": CHANNEL_XPATH}]}])
+
+    await createTask(browser, source="download", title="Clip", payload={
+        "url": "http://test/v.mp4", "pageUrl": "https://www.youtube.com/watch?v=x",
+        "pageVariables": {"username": "AC/DC\n  Live"}})
+
+    assert addedNames(browser) == ["AC_DC Live Clip #youtube.mp4"]
+
+
+async def test_open_sends_naming_rules_and_their_changes(browser):
+    cfg.set(cfg.namingRules, [YOUTUBE_RULE, {**YOUTUBE_RULE, "isEnabled": False}])
+    async with browser.open() as ws:
+        await browser.requestHello(ws)
+        disabled = await receive(ws, "naming_rules")
+        cfg.set(cfg.isNamingEnabled, True)
+        enabled = await receive(ws, "naming_rules")
+
+    assert disabled == {"type": "naming_rules", "rules": []}
+    assert enabled == {"type": "naming_rules", "rules": [
+        {"hosts": ["*.youtube.com", "youtube.in"], "variables": [{"name": "username", "xpath": CHANNEL_XPATH}]},
+    ]}
+
+
 async def test_add_task_with_decryption_keys(browser):
     result = await createTask(browser, source="page_media", payload={
         "url": "http://test/master.m3u8", "decryptionKeys": ["kid:key"]})

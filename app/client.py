@@ -15,6 +15,7 @@ from wreq.http2 import PseudoId, PseudoOrder, SettingId, SettingsOrder, StreamDe
 from wreq.redirect import Policy
 
 from app.config.cfg import cfg, proxy
+from app.naming import matchHost
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -114,15 +115,8 @@ def toEmulation(profile: str, sourceUa: str = "") -> tuple[Emulation, Http2Optio
 
 def matchIdentityPreset(host: str) -> dict | None:
     for preset in cfg.identityPresets.value:
-        if not preset.get("isEnabled", True):
-            continue
-        for pattern in preset.get("hosts", []):
-            if pattern.startswith("*."):
-                suffix = pattern[2:]
-                if host == suffix or host.endswith("." + suffix):
-                    return preset
-            elif host == pattern:
-                return preset
+        if preset.get("isEnabled", True) and matchHost(host, preset.get("hosts", [])):
+            return preset
     return None
 
 

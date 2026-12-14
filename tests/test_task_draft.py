@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from app.config.cfg import cfg
 from app.models.task import TaskOptions, TaskStatus
 from tests.helpers import waitUntil
 
@@ -107,6 +108,28 @@ async def test_add_parsed_tasks_on_confirm(engine, draft):
     draft.confirm()
 
     assert sorted(task.name for task in engine.taskService.tasks) == ["a.zip", "b.zip"]
+
+
+async def test_parse_with_naming_enabled_proposes_tagged_name(draft):
+    cfg.set(cfg.isNamingEnabled, True)
+    draft.setBaseOptions({"headers": {"Referer": "https://www.youtube.com/"}})
+
+    draft.setUrls([A])
+
+    await waitUntil(lambda: draft.taskByUrl(A) is not None)
+    assert draft.taskByUrl(A).name == "a #youtube.zip"
+
+
+async def test_add_keeps_name_typed_in_draft(engine, draft):
+    cfg.set(cfg.isNamingEnabled, True)
+    draft.setBaseOptions({"headers": {"Referer": "https://www.youtube.com/"}})
+    draft.setUrls([A])
+    await waitUntil(lambda: draft.taskByUrl(A) is not None)
+
+    draft.taskByUrl(A).setName("mine.zip")
+    draft.confirm()
+
+    assert [task.name for task in engine.taskService.tasks] == ["mine.zip"]
 
 
 async def test_add_keeps_failed_links_in_draft(engine, draft, pack):
