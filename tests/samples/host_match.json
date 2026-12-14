@@ -1,0 +1,11 @@
+[
+  {"host": "youtube.com", "patterns": ["youtube.com"], "isMatch": true},
+  {"host": "www.youtube.com", "patterns": ["youtube.com"], "isMatch": false},
+  {"host": "youtube.com", "patterns": ["*.youtube.com"], "isMatch": true},
+  {"host": "music.youtube.com", "patterns": ["*.youtube.com"], "isMatch": true},
+  {"host": "a.b.youtube.com", "patterns": ["*.youtube.com"], "isMatch": true},
+  {"host": "notyoutube.com", "patterns": ["*.youtube.com"], "isMatch": false},
+  {"host": "youtube.in", "patterns": ["*.youtube.com", "youtube.in"], "isMatch": true},
+  {"host": "www.youtube.in", "patterns": ["youtube.in"], "isMatch": false},
+  {"host": "youtube.com", "patterns": [], "isMatch": false}
+]

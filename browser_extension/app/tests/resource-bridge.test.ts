@@ -3,6 +3,7 @@ import test, {type TestContext} from "node:test";
 
 import {BRIDGE_HEADER_SNAPSHOTS_KEY, HEADER_SNAPSHOT_LIMIT, MEDIA_ACCESS_RULE_ID_BASE, THUMBNAIL_LIMIT} from "../src/background/constants";
 import type {CreateTaskRequest} from "../src/background/desktop-bridge";
+import type {NamingRule} from "../src/background/page-variables";
 import {createResourceBridge} from "../src/background/resource-bridge";
 
 class FakeChrome {
@@ -13,6 +14,10 @@ class FakeChrome {
   ]);
   readonly downloads: Array<{ url: string; filename?: string }> = [];
   readonly dnrRules = new Map<number, chrome.declarativeNetRequest.Rule>();
+  namingRules: NamingRule[] = [];
+  // XPath runs in the browser; each page answers with the text it would yield.
+  readonly pageTexts = new Map<string, string>();
+  readonly injectedTabIds: number[] = [];
   private nextDownloadId = 500;
 
   tabSender(tabId: number): chrome.runtime.MessageSender {
@@ -71,6 +76,12 @@ class FakeChrome {
           for (const rule of options.addRules ?? []) { this.dnrRules.set(rule.id, structuredClone(rule)); }
         },
       },
+      scripting: {
+        executeScript: async (injection: { target: { tabId: number }; args: [string[], number] }) => {
+          this.injectedTabIds.push(injection.target.tabId);
+          return [{ frameId: 0, result: injection.args[0].map((xpath) => this.pageTexts.get(xpath) ?? "") }];
+        },
+      },
     };
 
     return () => { globals.chrome = previous; };
@@ -93,6 +104,7 @@ function createTestBridge(t: TestContext): {
       desktopRequests.push(req);
       return { ok: true, taskId: `task-${desktopRequests.length}` };
     },
+    namingRules: () => fakeChrome.namingRules,
     onThumbnailAdded: (id, dataUrl) => addedThumbnails.push({ id, dataUrl }),
   });
 
@@ -273,6 +285,7 @@ test("flush_and_load_restore_session_resources_redirects_thumbnails_and_decrypti
       desktopRequests.push(req);
       return { ok: true, taskId: "restored-task" };
     },
+    namingRules: () => fakeChrome.namingRules,
   });
   await restoredBridge.load();
 
@@ -393,6 +406,39 @@ test("send_page_media_and_route_browser_download_synthesize_tasks_immediately_wi
   assert.equal(desktopRequests.at(-1)?.payload.filename, "app-macos.dmg");
   assert.equal(desktopRequests.at(-1)?.payload.supportsRange, true);
   assert.equal((desktopRequests.at(-1)?.payload.headers as Record<string, string>).cookie, "auth=ok");
+});
+
+test("send_and_route_browser_download_attach_page_variables_read_from_source_page_tab", async (t) => {
+  const { bridge, fakeChrome, desktopRequests } = createTestBridge(t);
+  const channelXPath = "//*[@id='channel-name']//a/text()";
+  fakeChrome.namingRules = [{ hosts: ["example.com"], variables: [{ name: "username", xpath: channelXPath }] }];
+  fakeChrome.pageTexts.set(channelXPath, "Rick Astley");
+  const sender = fakeChrome.tabSender(1);
+  const pageUrl = "https://example.com/watch?v=1";
+  const clipUrl = "https://cdn.example.com/clip.mp4";
+  const [videoUrl, audioUrl] = ["https://cdn.example.com/dash/video.m4s", "https://cdn.example.com/dash/audio.m4s"];
+  const archiveUrl = "https://cdn.example.com/releases/app.dmg";
+
+  await bridge.addFromPage(sender, { url: clipUrl, href: pageUrl, mime: "video/mp4" });
+  await bridge.send([`1:${clipUrl}`]);
+  await bridge.sendPageMedia(sender, { selection: { kind: "merge", video: videoUrl, audio: audioUrl }, href: pageUrl, title: "Watch Page" });
+  await bridge.sendPageMedia(sender, { selection: { kind: "external", pageUrl }, href: pageUrl, title: "Watch Page" });
+  await bridge.routeBrowserDownload({
+    id: 78, url: archiveUrl, finalUrl: archiveUrl, referrer: pageUrl, filename: "/Users/test/Downloads/app.dmg",
+  } as chrome.downloads.DownloadItem);
+  // No rule matches other.example.com, so that page is never read.
+  await bridge.routeBrowserDownload({
+    id: 79, url: archiveUrl, finalUrl: archiveUrl, referrer: "https://other.example.com/post", filename: "/Users/test/Downloads/app.dmg",
+  } as chrome.downloads.DownloadItem);
+
+  assert.deepEqual(desktopRequests.map((r) => [r.source, r.payload.pageUrl, r.payload.pageVariables]), [
+    ["resource", pageUrl, { username: "Rick Astley" }],
+    ["resource_merge", pageUrl, { username: "Rick Astley" }],
+    ["page_media", pageUrl, { username: "Rick Astley" }],
+    ["download", pageUrl, { username: "Rick Astley" }],
+    ["download", "https://other.example.com/post", {}],
+  ]);
+  assert.deepEqual(fakeChrome.injectedTabIds, [1, 1, 1, 1]);
 });
 
 test("probe_fetches_manifest_head_propagates_session_and_marks_probed_even_on_http_error", async (t) => {

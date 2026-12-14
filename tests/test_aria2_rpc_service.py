@@ -173,6 +173,16 @@ async def test_add_task_with_aria2_options(aria2, engine, pack, downloadFolder):
     assert options.headers == {"Cookie": "a=b", "User-Agent": "from-header", "Referer": "http://test/"}
 
 
+async def test_add_task_with_naming_enabled_tags_referer_domain(aria2, engine):
+    cfg.set(cfg.isNamingEnabled, True)
+
+    await aria2.request("aria2.addUri", [
+        ["http://test/f.zip"], {"out": "renamed.zip", "referer": "https://www.youtube.com/watch?v=x"},
+    ])
+
+    await waitUntil(lambda: addedNames(engine) == ["renamed #youtube.zip"])
+
+
 @pytest.mark.parametrize("out", [
     "总文件夹/子文件夹/a.zip",
     "总文件夹\\子文件夹\\a.zip",

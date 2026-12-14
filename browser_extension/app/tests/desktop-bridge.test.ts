@@ -152,6 +152,7 @@ class FakeBrowserService {
   receivedActions: Array<Record<string, unknown>> = [];
   nextCreateStatus: "created" | "drafted" | "rejected" = "created";
   shouldCloseAfterFirstCreate = false;
+  namingRules: unknown[] = [];
   private readonly clients = new Set<FakeClientSocket>();
   private pendingPair: { socket: FakeClientSocket; requestId: string } | null = null;
   private readonly heldCreates: Array<() => void> = [];
@@ -279,6 +280,15 @@ class FakeBrowserService {
     }
   }
 
+  setNamingRules(rules: unknown[]): void {
+    this.namingRules = rules;
+    for (const client of this.clients) {
+      if (client.isAuthenticated) {
+        client.deliver({ type: "naming_rules", rules });
+      }
+    }
+  }
+
   receive(socket: FakeClientSocket, data: Record<string, unknown>): void {
     if (!this.clients.has(socket)) {
       return;
@@ -315,6 +325,7 @@ class FakeBrowserService {
           appVersion: this.appVersion,
           capabilities: { taskSnapshots: true, taskActions: ["toggle_pause", "cancel", "remove", "open_file"] },
         });
+        socket.deliver({ type: "naming_rules", rules: this.namingRules });
         if (this.shouldReloadOnHelloAck) {
           queueMicrotask(() => socket.deliver({ type: "reload" }));
         }
@@ -840,6 +851,32 @@ test("open_skips_wake_when_desktop_is_already_online_with_queued_tasks", async (
   assert.equal(bridge.buildSnapshot().connectionState, "connected");
   assert.equal(bridge.buildSnapshot().pendingTaskCount, 0);
   assert.equal(wakeCount, 0);
+});
+
+test("open_keeps_naming_rules_from_desktop_across_restart", async (t) => {
+  const env = setupTestEnv(t);
+  await env.local.set({ [PAIR_TOKEN_KEY]: "tok-secret" });
+  const youtubeRule = { hosts: ["*.youtube.com"], variables: [{ name: "username", xpath: "//*[@id='channel-name']//a/text()" }] };
+  env.server.namingRules = [youtubeRule];
+
+  const bridge = createDesktopBridge();
+  await bridge.load();
+  await bridge.open();
+  await flushMicrotasks();
+  assert.deepEqual(bridge.namingRules(), [youtubeRule]);
+
+  env.server.setNamingRules([]);
+  await flushMicrotasks();
+  assert.deepEqual(bridge.namingRules(), []);
+
+  // Downloads taken before the desktop reconnects still read Page Variables.
+  env.server.setNamingRules([youtubeRule]);
+  await flushMicrotasks();
+  env.server.listeningPort = null;
+  env.server.closeAllClients();
+  const restarted = createDesktopBridge();
+  await restarted.load();
+  assert.deepEqual(restarted.namingRules(), [youtubeRule]);
 });
 
 test("request_drafted_task_defers_popup_until_confirmed_and_runs_open_when_done", async (t) => {

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass
+from datetime import date
 from http import HTTPStatus
 from pathlib import Path, PureWindowsPath
 from secrets import token_hex
@@ -10,9 +11,10 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from app.config.cfg import cfg, currentOutputFolder
+from app.config.cfg import cfg, currentNamingSettings, currentOutputFolder
 from app.config.constants import VERSION
 from app.models.task import TaskError, TaskOptions, toTaskError
+from app.naming import SourcePage, buildName, toSourcePage
 from app.platform.filesystem import toSafeFilename
 from app.services.websocket_stream import WebSocketStream, readHead
 from app.signal import Signal
@@ -275,12 +277,15 @@ class Aria2RpcService:
         self._coroutineRunner.submit(
             self._parse(taskOptions),
             done=self._onTaskParsed, failed=self._onTaskParseFailed,
-            name=name, url=uris[0],
+            out=name, url=uris[0], page=toSourcePage(taskOptions.url, taskOptions.headers),
         )
         return token_hex(8)
 
-    def _onTaskParsed(self, task: Task, name: str, **_) -> None:
-        if name:
+    def _onTaskParsed(self, task: Task, out: str, page: SourcePage, **_) -> None:
+        if out:
+            task.setName(out)
+        name = buildName(task.name, task.isOutputFolder, page, currentNamingSettings(), date.today())
+        if name != task.name:
             task.setName(name)
         if cfg.shouldDraftTakenDownload.value:
             self.taskDraftRequested.emit([task], None)

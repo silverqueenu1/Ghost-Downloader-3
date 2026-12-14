@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from dataclasses import asdict
 from enum import Enum
 from pathlib import Path
 from re import compile
@@ -11,6 +12,7 @@ from urllib.parse import urlsplit
 from app.config.serializers import PathSerializer
 from app.config.paths import APP_DATA_DIR, DOWNLOAD_DIR
 from app.i18n import N
+from app.naming import NamingRule, NamingSettings, Style, isVariableName
 from qfluentwidgets import (
     QConfig,
     ConfigItem,
@@ -222,6 +224,68 @@ class HeadersPresetListValidator(ConfigValidator):
         return presets or [{"name": N("Presets", "默认"), "headers": dict(BASE_HEADERS)}]
 
 
+def isStyleDict(value) -> bool:
+    return isinstance(value, dict) and all(
+        isinstance(value.get(key, ""), str) for key in ("case", "prefix", "suffix", "separator")
+    )
+
+
+class StyleValidator(ConfigValidator):
+    def __init__(self, default: Style):
+        self._default = asdict(default)
+
+    def validate(self, value) -> bool:
+        return isStyleDict(value)
+
+    def correct(self, value) -> dict:
+        return value if self.validate(value) else dict(self._default)
+
+
+class TemplateValidator(ConfigValidator):
+    def __init__(self, default: str):
+        self._default = default
+
+    def validate(self, value) -> bool:
+        return isinstance(value, str)
+
+    def correct(self, value) -> str:
+        return value if self.validate(value) else self._default
+
+
+class NamingRuleListValidator(ConfigValidator):
+    # 规则由界面以 asdict 存入，hosts 和 variables 可能是 tuple
+    def _isValidVariable(self, item) -> bool:
+        return (
+            isinstance(item, dict)
+            and isinstance(item.get("name"), str)
+            and isVariableName(item["name"])
+            and isinstance(item.get("xpath"), str)
+            and isinstance(item.get("fallback", ""), str)
+            and isStyleDict(item.get("style", {}))
+        )
+
+    def _isValidRule(self, item) -> bool:
+        return (
+            isinstance(item, dict)
+            and isinstance(item.get("label"), str)
+            and isinstance(item.get("template"), str)
+            and isinstance(item.get("hosts"), (list, tuple))
+            and all(isinstance(host, str) for host in item["hosts"])
+            and isinstance(item.get("variables", []), (list, tuple))
+            and all(self._isValidVariable(variable) for variable in item.get("variables", []))
+            and isinstance(item.get("isEnabled", True), bool)
+        )
+
+    def validate(self, value) -> bool:
+        return isinstance(value, list) and all(map(self._isValidRule, value))
+
+    def correct(self, value) -> list:
+        return [item for item in value if self._isValidRule(item)] if isinstance(value, list) else []
+
+
+NAMING_DEFAULTS = NamingSettings()
+
+
 class Config(QConfig):
 
     # 覆盖 QConfig.themeMode，让 QConfig.load() 自动用正确的 key 和 default
@@ -268,6 +332,34 @@ class Config(QConfig):
     categoryRules = ConfigItem(
         "Category", "CategoryRules", [],
         CategoryListValidator(), JsonConfigSerializer(list, list),
+    )
+
+    # 文件命名
+    isNamingEnabled = ConfigItem("Naming", "Enabled", False, BoolValidator())
+    namingRules = ConfigItem(
+        "Naming", "Rules", [], NamingRuleListValidator(), JsonConfigSerializer(list, list),
+    )
+    defaultNamingTemplate = ConfigItem(
+        "Naming", "DefaultTemplate", NAMING_DEFAULTS.defaultTemplate,
+        TemplateValidator(NAMING_DEFAULTS.defaultTemplate),
+    )
+    nameStyle = ConfigItem(
+        "Naming", "NameStyle", asdict(NAMING_DEFAULTS.nameStyle),
+        StyleValidator(NAMING_DEFAULTS.nameStyle), JsonConfigSerializer(dict, dict),
+    )
+    domainStyle = ConfigItem(
+        "Naming", "DomainStyle", asdict(NAMING_DEFAULTS.domainStyle),
+        StyleValidator(NAMING_DEFAULTS.domainStyle), JsonConfigSerializer(dict, dict),
+    )
+    dateStyle = ConfigItem(
+        "Naming", "DateStyle", asdict(NAMING_DEFAULTS.dateStyle),
+        StyleValidator(NAMING_DEFAULTS.dateStyle), JsonConfigSerializer(dict, dict),
+    )
+    hiddenEndings = ConfigItem(
+        "Naming", "HiddenEndings", list(NAMING_DEFAULTS.hiddenEndings), StringListValidator(),
+    )
+    droppedPrefixes = ConfigItem(
+        "Naming", "DroppedPrefixes", list(NAMING_DEFAULTS.droppedPrefixes), StringListValidator(),
     )
 
     # 浏览器扩展
@@ -382,6 +474,19 @@ def currentHeadersPresetIndex() -> int:
 
 def currentHeaders() -> dict:
     return dict(cfg.headersPresets.value[currentHeadersPresetIndex()]["headers"])
+
+
+def currentNamingSettings() -> NamingSettings:
+    return NamingSettings(
+        isEnabled=cfg.isNamingEnabled.value,
+        rules=tuple(NamingRule.fromDict(item) for item in cfg.namingRules.value),
+        defaultTemplate=cfg.defaultNamingTemplate.value,
+        nameStyle=Style.fromDict(cfg.nameStyle.value),
+        domainStyle=Style.fromDict(cfg.domainStyle.value),
+        dateStyle=Style.fromDict(cfg.dateStyle.value),
+        hiddenEndings=tuple(cfg.hiddenEndings.value),
+        droppedPrefixes=tuple(cfg.droppedPrefixes.value),
+    )
 
 
 def proxy(schemes: frozenset[str] | None = None) -> str | None:

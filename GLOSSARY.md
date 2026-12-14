@@ -145,6 +145,37 @@ _Avoid_: 自动识别、协议过滤
 浏览器扩展拉起 Ghost Downloader 的 `ghostdownloader://` 链接。launch 打开界面；wake 只让 Browser Service、Aria2 RPC Service 和任务运行起来，不打断用户。
 _Avoid_: URL Scheme（会和 Scheme Association 混淆）
 
+**Naming Rule**:
+为新 Task 拟定 Name 的规则，由适用的域名、Template 和 Page Variable 组成，按 Source Page 的主机名匹配，域名写法同 Identity Preset。
+规则自上而下排列，第一条启用且匹配的生效；默认规则排在最后，匹配所有域名，不能删除，也没有 Page Variable。总开关默认关闭，关闭时 Name 与没有此功能时相同。
+只在 Task 加入前运行一次，位于 FeaturePack 解析和调用方指定名字（扩展的标题、Aria2 的 out）之后。Relink、重新下载、编辑和 Saved Tasks 都不运行它；用户在 Task Draft 中改过的 Name 即为最终 Name。
+_Avoid_: 重命名规则、rename rule
+
+**Template**:
+Naming Rule 中由文本和 `{变量}` 组成的式子，生成不含扩展名的 Name，扩展名始终保留。内置变量有 `{name}`（FeaturePack 拟定的 Name 去掉扩展名，成品是文件夹时为整个 Name）、`{domain}`（Domain Tag）和 `{date}`（解析当天，YYYY-MM-DD）。
+变量的值按原文写入，不再当作 Template 解析；已在 `{name}` 中出现的部分不重复写入。
+_Avoid_: format、格式串
+
+**Page Variable**:
+用户为 Naming Rule 定义的变量，由浏览器扩展在 Source Page 上按 XPath 读取。读不到值时使用后备值；没有浏览器标签页的 Task（粘贴链接、剪贴板、Aria2 RPC）总是使用后备值。
+_Avoid_: 自定义字段、XPath 变量
+
+**Source Page**:
+Task 的来源页面：扩展报告的标签页地址，没有时取 Referer 请求头，再没有时取 Task 自身的链接。Naming Rule 按它的主机名匹配。
+_Avoid_: 来源网址、origin
+
+**Domain Tag**:
+`{domain}` 的值：Source Page 的主机名去掉 www. 一类前缀和 Hidden Ending 后按 Style 书写，如 youtube.com 写作 #youtube。IP 地址、单标签主机名（localhost）和没有主机名的链接（magnet、ed2k）没有 Domain Tag。
+_Avoid_: 站点标签、域名格式
+
+**Hidden Ending**:
+写 Domain Tag 时省去的域名结尾，默认只有 .com，因此 youtube.com 写作 #youtube，youtube.in 仍写作 #youtube.in。有多个结尾匹配时省去最长的一个。
+_Avoid_: TLD（.co.uk 这类多段结尾也可以是 Hidden Ending）
+
+**Style**:
+变量的写法：大小写形式、前缀、后缀和分隔符。分隔符写在变量朝向 `{name}` 的一侧，只出现在两个非空部分之间；变量为空时，前缀、后缀和分隔符一并省略。
+_Avoid_: format（yt-dlp 中指媒体格式）
+
 ### 任务执行
 
 **Task Run**:

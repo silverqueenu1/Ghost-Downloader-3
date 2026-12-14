@@ -38,6 +38,7 @@ import {
 } from "./constants";
 import {findTab, loadSessionState, queryTabs, saveSessionState} from "./chrome-helpers";
 import type {CreateTaskRequest} from "./desktop-bridge";
+import {type NamingRule, readPageVariables} from "./page-variables";
 
 const MEDIA_ACCESS_HEADERS = ["referer", "origin", "cookie", "user-agent", "authorization"] as const;
 const MANIFEST_PROBE_TIMEOUT_MS = 12_000;
@@ -66,6 +67,7 @@ interface HeaderSnapshot {
 
 type ResourceBridgeOptions = {
   sendDesktopRequest: (request: CreateTaskRequest) => Promise<CommandResult>;
+  namingRules: () => readonly NamingRule[];
   onChanged?: () => void;
   onThumbnailAdded?: (id: string, dataUrl: string) => void;
 };
@@ -139,7 +141,7 @@ function parseResponseMeta(headers: chrome.webRequest.HttpHeader[] | undefined):
 }
 
 export function createResourceBridge(options: ResourceBridgeOptions) {
-  const { sendDesktopRequest, onChanged, onThumbnailAdded } = options;
+  const { sendDesktopRequest, namingRules, onChanged, onThumbnailAdded } = options;
 
   let extensionOrigin = "";
   let extensionHost = "";
@@ -721,7 +723,7 @@ export function createResourceBridge(options: ResourceBridgeOptions) {
     }
   }
 
-  function sendHttpResource(resource: Resource, markSentId = resource.id): Promise<CommandResult> {
+  async function sendHttpResource(resource: Resource, markSentId = resource.id): Promise<CommandResult> {
     const keys = tabs.get(resource.tabId)?.keys() ?? [];
     return sendDesktopTask(
       {
@@ -730,6 +732,8 @@ export function createResourceBridge(options: ResourceBridgeOptions) {
         title: taskTitleForResources([resource]),
         payload: {
           url: resource.url,
+          pageUrl: resource.pageUrl,
+          pageVariables: await readPageVariables(resource.tabId, resource.pageUrl, namingRules()),
           headers: resource.requestHeaders,
           filename: resource.toTaskName(),
           size: resource.size,
@@ -742,13 +746,16 @@ export function createResourceBridge(options: ResourceBridgeOptions) {
     );
   }
 
-  function sendMergePair(pair: readonly Resource[]): Promise<CommandResult> {
+  async function sendMergePair(pair: readonly Resource[]): Promise<CommandResult> {
+    const [video] = pair;
     return sendDesktopTask(
       {
         type: "create_task",
         source: "resource_merge",
         title: taskTitleForResources(pair, "merged-media"),
         payload: {
+          pageUrl: video.pageUrl,
+          pageVariables: await readPageVariables(video.tabId, video.pageUrl, namingRules()),
           resources: pair.map((r) => ({
             url: r.url,
             filename: r.toTaskName(),
@@ -932,6 +939,7 @@ export function createResourceBridge(options: ResourceBridgeOptions) {
     }
     if (selection.kind === "external") {
       if (!selection.pageUrl) { return { ok: false, message: chrome.i18n.getMessage("errorInvalidDownloadRequest") }; }
+      const pageUrl = input.href || selection.pageUrl;
       return sendDesktopTask(
         {
           type: "create_task",
@@ -939,7 +947,8 @@ export function createResourceBridge(options: ResourceBridgeOptions) {
           title: "",
           payload: {
             url: selection.pageUrl,
-            pageUrl: input.href || selection.pageUrl,
+            pageUrl,
+            pageVariables: await readPageVariables(tabId, pageUrl, namingRules()),
             pageTitle: input.title || "",
             headers: headersByUrl(selection.pageUrl),
           },
@@ -958,6 +967,7 @@ export function createResourceBridge(options: ResourceBridgeOptions) {
       || toBasename(toUrlFilename(finalUrl))
       || "resource";
     const snapshot = headerSnapshotByUrl(finalUrl) ?? headerSnapshotByUrl(item.url);
+    const pageUrl = item.referrer ?? "";
     try {
       return await sendDesktopRequest({
         type: "create_task",
@@ -965,6 +975,8 @@ export function createResourceBridge(options: ResourceBridgeOptions) {
         title: filename,
         payload: {
           url: finalUrl,
+          pageUrl,
+          pageVariables: await readPageVariables(await tabIdByPageUrl(pageUrl), pageUrl, namingRules()),
           headers: headersByUrl(finalUrl, item.referrer),
           filename,
           size: typeof item.totalBytes === "number" && item.totalBytes > 0
